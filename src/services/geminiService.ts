@@ -107,8 +107,15 @@ export class GeminiService {
       const data = await response.json();
       const filteredModels: GeminiModelOption[] = [];
       
+      interface GeminiApiModel {
+        name: string;
+        displayName?: string;
+        description?: string;
+        supportedGenerationMethods?: string[];
+      }
+
       if (data.models && Array.isArray(data.models)) {
-        data.models.forEach((model: any) => {
+        data.models.forEach((model: GeminiApiModel) => {
           if (model.name && 
               model.supportedGenerationMethods && 
               model.supportedGenerationMethods.includes("generateContent")) {

@@ -8,16 +8,26 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import SettingsPanel from './settings/SettingsPanel';
 import { GeminiService, geminiApiStorage, GEMINI_MODELS } from '@/services/geminiService';
+import { useCodeAnalysis } from '@/contexts/CodeAnalysisContext';
+import { getContextualChatPrompt } from '@/lib/prompts';
 import { toast } from 'sonner';
 
-interface ChatMessage {
-  role: 'user' | 'assistant';
-  content: string;
-  timestamp: Date;
+// Define the shape of the custom event for model changes
+interface ModelChangedEvent extends CustomEvent {
+  detail: {
+    model: string;
+  };
 }
 
 const ChatInterface: React.FC = () => {
-  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const {
+    sourceCode,
+    analysisResults,
+    chatHistory,
+    setChatHistory,
+    isAnalysisComplete,
+  } = useCodeAnalysis();
+
   const [inputValue, setInputValue] = useState('');
   const [isRecording, setIsRecording] = useState(false);
   const [isProcessing, setIsProcessing] = useState(false);
@@ -29,16 +39,17 @@ const ChatInterface: React.FC = () => {
     const apiKey = geminiApiStorage.getApiKey();
     setApiKeyMissing(!apiKey);
     
-    const handleModelChange = (event: CustomEvent) => {
-      if (event.detail && event.detail.model) {
-        setSelectedModel(event.detail.model);
+    const handleModelChange = (event: Event) => {
+      const modelEvent = event as ModelChangedEvent;
+      if (modelEvent.detail && modelEvent.detail.model) {
+        setSelectedModel(modelEvent.detail.model);
       }
     };
     
-    window.addEventListener('modelChanged' as any, handleModelChange);
+    window.addEventListener('modelChanged', handleModelChange);
     
     return () => {
-      window.removeEventListener('modelChanged' as any, handleModelChange);
+      window.removeEventListener('modelChanged', handleModelChange);
     };
   }, []);
 
@@ -53,10 +64,15 @@ const ChatInterface: React.FC = () => {
 
   useEffect(() => {
     scrollToBottom();
-  }, [messages]);
+  }, [chatHistory]);
 
   const handleSendMessage = async () => {
-    if (inputValue.trim() === '') return;
+    if (inputValue.trim() === '' || !isAnalysisComplete) {
+      if (!isAnalysisComplete) {
+        toast.info("Please analyze some code first before starting a chat.");
+      }
+      return;
+    }
     
     const apiKey = geminiApiStorage.getApiKey();
     if (!apiKey) {
@@ -65,59 +81,60 @@ const ChatInterface: React.FC = () => {
       return;
     }
     
-    const newMessage: ChatMessage = {
-      role: 'user',
+    const newMessage = {
+      role: 'user' as const,
       content: inputValue,
-      timestamp: new Date(),
     };
     
-    setMessages(messages => [...messages, newMessage]);
+    const updatedHistory = [...chatHistory, newMessage];
+    setChatHistory(updatedHistory);
     setInputValue('');
     setIsProcessing(true);
     
     try {
-      console.log(`Sending message using Gemini model: ${selectedModel}`);
+      const historyString = updatedHistory.map(m => `${m.role}: ${m.content}`).join('\n');
+      const contextualPrompt = getContextualChatPrompt(
+        sourceCode || "No source code provided.",
+        analysisResults || "No analysis provided.",
+        historyString,
+        inputValue
+      );
+
       const geminiService = new GeminiService(apiKey);
       
-      // Attempt to use the selected model, but fall back to a default if it fails
       let response;
       try {
         response = await geminiService.generateCompletion({
           model: selectedModel,
-          prompt: inputValue,
+          prompt: contextualPrompt,
           maxTokens: 1024,
           temperature: 0.7
         });
       } catch (error) {
         console.error(`Error with model ${selectedModel}, falling back to default model:`, error);
-        // Try with the first available model as fallback
         const availableModels = await geminiService.getAvailableModels();
         if (availableModels.length > 0) {
           const fallbackModel = availableModels[0].id;
-          console.log(`Falling back to model: ${fallbackModel}`);
           toast.info(`Using ${fallbackModel} as fallback model`);
           
           response = await geminiService.generateCompletion({
             model: fallbackModel, 
-            prompt: inputValue,
+            prompt: contextualPrompt,
             maxTokens: 1024,
             temperature: 0.7
           });
-          
-          // Update selected model for future requests
           setSelectedModel(fallbackModel);
         } else {
           throw new Error("No available models to use");
         }
       }
       
-      const aiResponse: ChatMessage = {
-        role: 'assistant',
+      const aiResponse = {
+        role: 'assistant' as const,
         content: response,
-        timestamp: new Date(),
       };
       
-      setMessages(prev => [...prev, aiResponse]);
+      setChatHistory([...updatedHistory, aiResponse]);
     } catch (error) {
       console.error('Error generating response:', error);
       toast.error('Failed to generate response. Please check your API key and try again.');
@@ -167,14 +184,16 @@ const ChatInterface: React.FC = () => {
         )}
         
         <div className="space-y-4">
-          {messages.length === 0 ? (
+          {chatHistory.length === 0 ? (
             <div className="flex items-center justify-center h-full">
               <p className="text-muted-foreground text-center">
-                No messages yet. Start by sending a message or configuring your Gemini API key in settings.
+                {isAnalysisComplete
+                  ? "Analysis is complete. Ask a question about the code to start the chat."
+                  : "Analyze some code to begin a conversation."}
               </p>
             </div>
           ) : (
-            messages.map((msg, index) => (
+            chatHistory.map((msg, index) => (
               <div
                 key={index}
                 className={`flex ${
@@ -189,9 +208,6 @@ const ChatInterface: React.FC = () => {
                   }`}
                 >
                   <p className="whitespace-pre-wrap">{msg.content}</p>
-                  <span className="text-xs opacity-70 mt-1 block">
-                    {msg.timestamp.toLocaleTimeString()}
-                  </span>
                 </div>
               </div>
             ))

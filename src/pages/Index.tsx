@@ -7,13 +7,22 @@ import { Textarea } from '@/components/ui/textarea';
 import { Code, FileCode, Link, Upload } from 'lucide-react';
 import ChatInterface from '@/components/ChatInterface';
 import { GeminiService, geminiApiStorage } from '@/services/geminiService';
+import { fetchRepoContents } from '@/services/githubService';
+import { CODE_ANALYSIS_PROMPT } from '@/lib/prompts';
+import { useCodeAnalysis } from '@/contexts/CodeAnalysisContext';
 import { toast } from 'sonner';
 
 const Index = () => {
+  const {
+    setSourceCode,
+    analysisResults,
+    setAnalysisResults,
+    isAnalysisComplete,
+    setIsAnalysisComplete,
+  } = useCodeAnalysis();
+
   const [activeTab, setActiveTab] = useState('upload');
   const [isProcessing, setIsProcessing] = useState(false);
-  const [analysisComplete, setAnalysisComplete] = useState(false);
-  const [analysisResults, setAnalysisResults] = useState<string>('');
   const [generalAnalysis, setGeneralAnalysis] = useState<string>('');
   const [strategicOpportunities, setStrategicOpportunities] = useState<string>('');
   const [criticalRisks, setCriticalRisks] = useState<string>('');
@@ -44,12 +53,9 @@ const Index = () => {
 
   useEffect(() => {
     if (analysisResults) {
-      const generalMatch = analysisResults.match(/## General Analysis
-([\s\S]*?)(?=## Strategic Opportunities|## Critical Risks|$)/);
-      const opportunitiesMatch = analysisResults.match(/## Strategic Opportunities
-([\s\S]*?)(?=## Critical Risks|$)/);
-      const risksMatch = analysisResults.match(/## Critical Risks
-([\s\S]*)/);
+      const generalMatch = analysisResults.match(new RegExp("## General Analysis\\n([\\s\\S]*?)(?=## Strategic Opportunities|## Critical Risks|$)"));
+      const opportunitiesMatch = analysisResults.match(new RegExp("## Strategic Opportunities\\n([\\s\\S]*?)(?=## Critical Risks|$)"));
+      const risksMatch = analysisResults.match(new RegExp("## Critical Risks\\n([\\s\\S]*)"));
 
       setGeneralAnalysis(generalMatch && generalMatch[1] ? generalMatch[1].trim() : 'Not available.');
       setStrategicOpportunities(opportunitiesMatch && opportunitiesMatch[1] ? opportunitiesMatch[1].trim() : 'Not available.');
@@ -88,6 +94,7 @@ const Index = () => {
   };
 
   const analyzeCode = async (code: string) => {
+    setSourceCode(code); // Set source code in context
     const geminiApiKey = geminiApiStorage.getApiKey();
     
     if (!geminiApiKey) {
@@ -115,36 +122,13 @@ const Index = () => {
       try {
         const analysis = await geminiService.generateCompletion({
           model: modelToUse,
-          prompt: `Analyze the following code. Provide a detailed analysis covering these aspects:
-
-## General Analysis
-1.  **Main Components & Functions:** Describe the primary parts of the code and their roles.
-2.  **Language & Framework:** Identify the programming language(s) and any frameworks/libraries used.
-3.  **Key Integration Points:** Highlight areas where this code interacts with other systems, modules, or services.
-4.  **Potential Issues or General Improvements:** List any general issues, areas for refactoring, or minor improvements.
-
-## Strategic Opportunities
-Based on the code's functionality and structure, identify and describe 2-3 top strategic opportunities. Focus on:
-*   **Novel AI Integration:** How could AI (e.g., Gemini models, machine learning) be integrated to create significant new value, enhance capabilities, or solve complex problems uniquely? Provide specific examples.
-*   **High-Impact Enhancements:** What architectural changes or feature additions could provide substantial benefits (e.g., scalability, new revenue streams, significant user experience improvement)?
-
-## Critical Risks
-Identify and describe 2-3 top critical risks present in the code. Focus on:
-*   **Security Vulnerabilities:** Any weaknesses that could be exploited.
-*   **Major Architectural Flaws:** Fundamental design problems that could hinder scalability, maintainability, or reliability.
-*   **Performance Bottlenecks:** Specific areas that are likely to cause significant performance issues.
-*   **Data Integrity Issues:** Potential risks to the correctness and consistency of data.
-
-For each risk, explain why it's critical and suggest the potential consequences if not addressed.
-
-Please ensure the output is clearly structured with Markdown headings (e.g., "## General Analysis", "## Strategic Opportunities", "## Critical Risks").
-`,
+          prompt: CODE_ANALYSIS_PROMPT,
           maxTokens: 2048,
           temperature: 0.2
         });
         
         setAnalysisResults(analysis);
-        setAnalysisComplete(true);
+        setIsAnalysisComplete(true);
       } catch (error) {
         console.error(`Error with model ${modelToUse}, trying fallback:`, error);
         
@@ -155,36 +139,13 @@ Please ensure the output is clearly structured with Markdown headings (e.g., "##
           
           const analysis = await geminiService.generateCompletion({
             model: fallbackModel,
-            prompt: `Analyze the following code. Provide a detailed analysis covering these aspects:
-
-## General Analysis
-1.  **Main Components & Functions:** Describe the primary parts of the code and their roles.
-2.  **Language & Framework:** Identify the programming language(s) and any frameworks/libraries used.
-3.  **Key Integration Points:** Highlight areas where this code interacts with other systems, modules, or services.
-4.  **Potential Issues or General Improvements:** List any general issues, areas for refactoring, or minor improvements.
-
-## Strategic Opportunities
-Based on the code's functionality and structure, identify and describe 2-3 top strategic opportunities. Focus on:
-*   **Novel AI Integration:** How could AI (e.g., Gemini models, machine learning) be integrated to create significant new value, enhance capabilities, or solve complex problems uniquely? Provide specific examples.
-*   **High-Impact Enhancements:** What architectural changes or feature additions could provide substantial benefits (e.g., scalability, new revenue streams, significant user experience improvement)?
-
-## Critical Risks
-Identify and describe 2-3 top critical risks present in the code. Focus on:
-*   **Security Vulnerabilities:** Any weaknesses that could be exploited.
-*   **Major Architectural Flaws:** Fundamental design problems that could hinder scalability, maintainability, or reliability.
-*   **Performance Bottlenecks:** Specific areas that are likely to cause significant performance issues.
-*   **Data Integrity Issues:** Potential risks to the correctness and consistency of data.
-
-For each risk, explain why it's critical and suggest the potential consequences if not addressed.
-
-Please ensure the output is clearly structured with Markdown headings (e.g., "## General Analysis", "## Strategic Opportunities", "## Critical Risks").
-`,
+            prompt: CODE_ANALYSIS_PROMPT,
             maxTokens: 2048,
             temperature: 0.2
           });
           
           setAnalysisResults(analysis);
-          setAnalysisComplete(true);
+          setIsAnalysisComplete(true);
           
           setSelectedGeminiModel(fallbackModel);
         } else {
@@ -202,7 +163,9 @@ Please ensure the output is clearly structured with Markdown headings (e.g., "##
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setIsProcessing(true);
-    
+    setIsAnalysisComplete(false);
+    setAnalysisResults('');
+
     try {
       if (activeTab === 'upload' && selectedFiles.length > 0) {
         const fileContents = await Promise.all(
@@ -211,7 +174,31 @@ Please ensure the output is clearly structured with Markdown headings (e.g., "##
         await analyzeCode(fileContents.join('\n\n--- Next File ---\n\n'));
       } 
       else if (activeTab === 'url' && repoUrl) {
-        await analyzeCode(`Repository URL: ${repoUrl}`);
+        const githubUrlRegex = /github\.com\/([^/]+)\/([^/]+)/;
+        const match = repoUrl.match(githubUrlRegex);
+
+        if (match && match[1] && match[2]) {
+          const owner = match[1];
+          const repo = match[2].replace('.git', ''); // Clean .git from repo name
+          toast.info(`Fetching repository: ${owner}/${repo}... This may take a moment.`);
+          try {
+            const repoContent = await fetchRepoContents(owner, repo);
+            if (repoContent) {
+              await analyzeCode(repoContent);
+            } else {
+              toast.error("Could not fetch repository content. The repository might be empty or inaccessible.");
+              setIsProcessing(false);
+            }
+          } catch (error: unknown) {
+            console.error("Error fetching GitHub repository:", error);
+            const errorMessage = error instanceof Error ? error.message : "An unknown error occurred";
+            toast.error(`Failed to fetch repository: ${errorMessage}`);
+            setIsProcessing(false);
+          }
+        } else {
+          toast.error("Please enter a valid public GitHub repository URL.");
+          setIsProcessing(false);
+        }
       } 
       else if (activeTab === 'paste' && codeInput) {
         await analyzeCode(codeInput);
